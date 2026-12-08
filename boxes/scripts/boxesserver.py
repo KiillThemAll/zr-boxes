@@ -30,7 +30,6 @@ import traceback
 from typing import Any, NoReturn
 from urllib.parse import quote, unquote_plus
 from wsgiref.simple_server import make_server, WSGIRequestHandler
-import math
 
 import markdown  # type: ignore
 import qrcode
@@ -369,12 +368,6 @@ class BServer:
     <button class="link-button" name="render" value="1" formtarget="_blank">{_("Generate")}</button>
     <button class="link-button" name="render" value="3" formtarget="_blank">{_("QR Code")}</button>-->
 </div>
-<hr>
-<h3 class="no-pseudo">{_("Create order")}</h3>
-<span class="span-base" style="margin-right: 5px;">{_("Quantity of products")}</span>
-<input type="number" id="order_quantity" class="input-base" style="max-width: fit-content;" min="1" value="1">
-<button class="link-button" style="margin-left: 5px;" id="order-product-btn" type="button">{_("Order product")}</button>
-<hr>
 </form>
 </div>
 
@@ -769,77 +762,6 @@ class BServer:
         self._cache[("Gallery", lang_name)] = [s.encode("utf-8") for s in result]
         return self._cache[("Gallery", lang_name)]
 
-    def pathSVGCalc(self, svg_data):
-        """Calculate total length of SVG paths"""
-        import re
-        
-        # Decode bytes to string if needed
-        def parse_path_data(d):
-            commands = []
-            current = []
-            for token in re.findall(r'[A-Za-z]|[-+]?\d*\.?\d+', d):
-                if token.isalpha():
-                    if current:
-                        commands.append(current)
-                        current = []
-                    current = [token]
-                else:
-                    current.append(float(token))
-            if current:
-                commands.append(current)
-            return commands
-
-        def calculate_path_length(commands):
-            length = 0
-            x, y = 0, 0
-            for cmd in commands:
-                if not cmd:
-                    continue
-                c = cmd[0]
-                if c == 'M':
-                    x, y = cmd[1], cmd[2]
-                elif c == 'L':
-                    x2, y2 = cmd[1], cmd[2]
-                    length += math.sqrt((x2-x)**2 + (y2-y)**2)
-                    x, y = x2, y2
-                elif c == 'H':
-                    x2 = cmd[1]
-                    length += abs(x2-x)
-                    x = x2
-                elif c == 'V':
-                    y2 = cmd[1]
-                    length += abs(y2-y)
-                    y = y2
-                elif c == 'C':
-                    x1, y1, x2, y2, x3, y3 = cmd[1:]
-                    # Approximate cubic bezier with line segments
-                    steps = 10
-                    for i in range(steps):
-                        t1 = i / steps
-                        t2 = (i + 1) / steps
-                        x1_ = (1-t1)**3 * x + 3*(1-t1)**2*t1*x1 + 3*(1-t1)*t1**2*x2 + t1**3*x3
-                        y1_ = (1-t1)**3 * y + 3*(1-t1)**2*t1*y1 + 3*(1-t1)*t1**2*y2 + t1**3*y3
-                        x2_ = (1-t2)**3 * x + 3*(1-t2)**2*t2*x1 + 3*(1-t2)*t2**2*x2 + t2**3*x3
-                        y2_ = (1-t2)**3 * y + 3*(1-t2)**2*t2*y1 + 3*(1-t2)*t2**2*y2 + t2**3*y3
-                        length += math.sqrt((x2_-x1_)**2 + (y2_-y1_)**2)
-                    x, y = x3, y3
-                elif c == 'Z':
-                    # Close path - calculate distance to start
-                    if commands and commands[0][0] == 'M':
-                        x2, y2 = commands[0][1], commands[0][2]
-                        length += math.sqrt((x2-x)**2 + (y2-y)**2)
-                        x, y = x2, y2
-            return length
-
-        total_length = 0
-        # Find all path elements
-        path_pattern = r'<path[^>]*d="([^"]*)"'
-        for match in re.finditer(path_pattern, svg_data):
-            path_data = match.group(1)
-            commands = parse_path_data(path_data)
-            total_length += calculate_path_length(commands)
-        return total_length
-
     def serve(self, environ, start_response):
         # serve favicon from static for generated SVGs
         #if environ["PATH_INFO"] == "favicon.ico":
@@ -853,12 +775,9 @@ class BServer:
         name = environ["PATH_INFO"][1:]
         args = [unquote_plus(arg) for arg in environ.get('QUERY_STRING', '').split("&")]
         render = "0"
-        thickness = 0;
         for arg in args:
             if arg.startswith("render="):
                 render = arg[len("render="):]
-            if arg.startswith("thickness="):
-                thickness = float(arg[len("thickness="):])
 
         #if not self.legal_url:
         #    if (environ.get('HTTP_HOST', '') == "boxes.hackerspace-bamberg.de" or
@@ -931,23 +850,7 @@ class BServer:
             start_response(status, http_headers)
             qrcode = get_qrcode(box.metadata["url_short"], qr_format)
             return (qrcode,)
-        
-        # --- Order product: render=5 ---
-        if render == "5":
-            # Calculate SVG path length if it's an SVG
-            svg_data = data.read()
-            total_lengthMM = self.pathSVGCalc(svg_data.decode('utf-8'))
-            total_length = math.ceil(total_lengthMM / 1000);
-            data = io.BytesIO(svg_data)
-            # --- to order we save only in svg
-            http_headers = [("Content-type", "application/dxf"),
-                            ("Content-Disposition", f'attachment; filename="{box.__class__.__name__}.svg"'),
-                            ("Access-Control-Allow-Origin", "*"),
-                            ("X-Order-Parameters", f"{total_length}; {thickness}")]
 
-            start_response(status, http_headers)
-            return environ['wsgi.file_wrapper'](data, 512 * 1024)
-        
         # --- Download drawing: render=2 ---
         if box.format != "svg" or render == "2":
             extension = box.format
